@@ -103,8 +103,8 @@ export const REPOS: Record<string, AptRepo> = {
   },
   redis: {
     name: "redis",
-    fingerprints: ["54318FA4052D1E61A6B6F7BB5F4349D6BF53AA0C"],
-    key: "https://packages.redis.io/gpg",
+    fingerprints: ["7D18B3118601AE8E7164060C1DAFBC586C45B649"],
+    key: "https://packages.redis.io/keys/deb",
     line: (k, c) => `deb [signed-by=${k}] https://packages.redis.io/deb ${c} main`,
   },
   crowdsec: {

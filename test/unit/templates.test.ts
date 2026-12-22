@@ -161,7 +161,36 @@ describe("homes without their user", () => {
   });
 });
 
+/** web-1 with Redis from the given source (undefined: no Redis on the server). */
+const withRedis = (source?: "distro" | "official") => ({
+  ...server,
+  services: [...server.services.filter((x) => x !== "redis"), ...(source ? (["redis"] as const) : [])],
+  redis: { ...server.redis, source: source ?? "distro" },
+});
+
 describe("apt keys", () => {
+  test("Redis uses the replacement Debian signing key for both the probe and the download", () => {
+    const [key, source] = aptRepo(ctx, REPOS.redis!, "t");
+    const fingerprint = "7D18B3118601AE8E7164060C1DAFBC586C45B649";
+
+    expect(key!.probe).toContain(`'${fingerprint}'`);
+    expect(key!.apply).toContain("'https://packages.redis.io/keys/deb'");
+    expect(key!.apply).toContain(`'${fingerprint}'`);
+    expect(source!.content).toContain("deb [signed-by=/etc/apt/keyrings/redis.gpg] https://packages.redis.io/deb noble main");
+  });
+
+  test("Redis is installed only after apt-get update ran with the new key", () => {
+    const r = desired(fleet, withRedis("official"), ctx.facts);
+    const changed = r.filter((x) => x.id === "check:apt-key:redis" || x.id === "check:redis-official");
+    const steps = applyScript(changed).split("@@step 1/2 check:apt-key:redis")[1]!;
+
+    expect(changed.length).toBe(2);
+    const flush = steps.indexOf("\nfornax_flush\n");
+    expect(steps.indexOf("fornax_pending 'apt'")).toBeGreaterThan(-1);
+    expect(flush).toBeGreaterThan(steps.indexOf("fornax_pending 'apt'"));
+    expect(flush).toBeLessThan(steps.indexOf("install -y -qq redis-server"));
+  });
+
   test("a key is taken only with the fingerprints fornax knows", () => {
     const [key] = aptRepo(ctx, REPOS.nginx!, "t");
     expect(key!.probe).toContain("'573BFD6B3D8FBC641079A6ABABF5BD827BD9BF62 8540A6F18833A80E9C1653A42FD21310B49F6B46 9E9BE90EACBCDE69FE9B204CBCDCD8A38D88A2B3'");

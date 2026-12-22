@@ -441,7 +441,8 @@ export function data(ctx: ModuleCtx): Resource[] {
               "Redis from packages.redis.io",
               `apt-cache policy redis-server | awk '/Installed:/{i=$2} /Candidate:/{c=$2} END{exit !(i==c && i ~ /rl/)}'`,
               "apt-get -o DPkg::Lock::Timeout=900 -o Dpkg::Options::=--force-confold install -y -qq redis-server redis-tools >/dev/null",
-              { ...o, handler: "redis" },
+              // the lists again first: a new repo or key counts only after its own `apt-get update`
+              { ...o, handler: "redis", flushBefore: true },
             ),
           ]
         : [packages("redis", ["redis-server"], o)]),

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Security: packages.redis.io has a new signing key — plan and apply every server with `redis.source: official`.** Redis [reports](https://redis.io/docs/latest/operate/oss_and_stack/install/install-stack/apt/) that the old key (`54318FA4052D1E61A6B6F7BB5F4349D6BF53AA0C`) was compromised and is revoked; since 2026-12-16 the repository is signed with a new one (fingerprint `7D18B3118601AE8E7164060C1DAFBC586C45B649`, from `https://packages.redis.io/keys/deb`). Updating fornax alone changes nothing on a server: it trusts the old key and gets no Redis updates until a full plan (or `--module data`) is applied. Servers with Ubuntu's Redis (`distro`, the default) never had the key.
+- Fix: Redis from packages.redis.io is installed only after `apt-get update` ran with the repository's current key. Before, a new key and a newer Redis in one plan installed Redis from the lists the old key had signed, and a server moving from `distro` to `official` needed a second apply.
+
 ## 1.2.1 — 2026-11-25
 
 - **PHP comes from packages.sury.org instead of the ondrej/php PPA.** Ondřej Surý froze the Launchpad PPA on 2026-11-20 and changed its Label to "PPA for PHP (deprecated)": since then every `apt-get update` on a server with the PPA fails until the change is accepted, and the PPA gets no more PHP releases (8.5.13, 8.4.28 and 8.3.37 are its last). The next plan removes `/etc/apt/sources.list.d/ondrej-php.list` and its keyring as its first steps — before anything that runs `apt-get update` — and writes `sury-php.list` with sury's key (fingerprint `15058500A0235D97F5D10063B188E2B695BD4743`). Installed PHP packages stay as they are and take their next update from the new repository; their version strings (`+debsuryorg24.04.1+1`) can sort lower than the PPA's, so a build of the same revision is not replaced until a newer one arrives. packages.sury.org also serves Ubuntu 26.04: several PHP versions side by side work there now, not only the system's 8.5. `server convert` counts sury's own `php.list` as the PHP repo, like the PPA.

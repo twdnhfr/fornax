@@ -59,4 +59,13 @@ describe("SSH check", () => {
       "tag:home → tag:server: accept",
     ]);
   });
+
+  test("home machines can have a period of their own; the servers keep theirs", () => {
+    const rules = (sshCheckHome: string) => {
+      const p = desiredPolicy({ current, serverTag: "tag:server", homeTag: "tag:home", home: ["ai-box"], allow: [], machines, nameservers: [], sshCheck: "12h", sshCheckHome });
+      return (p.ssh as Array<{ action: string; checkPeriod?: string; dst: string[] }>).slice(1, 3).map((r) => [r.dst[0], r.action, r.checkPeriod]);
+    };
+    expect(rules("168h")).toEqual([["tag:server", "check", "12h"], ["tag:home", "check", "168h"]]);
+    expect(rules("off")).toEqual([["tag:server", "check", "12h"], ["tag:home", "accept", undefined]]);
+  });
 });

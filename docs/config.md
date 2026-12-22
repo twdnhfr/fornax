@@ -255,6 +255,12 @@ string (12h, 1h, 30m, always or off) · default `"12h"`
 
 Your own devices SSH into servers and home machines only after a fresh Tailscale login within this period ("12h", "1h", "always") — someone at your unlocked laptop still needs your login and its second factor. "off": no check. Home machines (agents) are never asked.
 
+### `tailscale.ssh_check_home`
+
+string (168h, 12h, 30m, always or off) · optional
+
+A period of its own for the home machines, e.g. "168h" (a week, the longest Tailscale takes); default: `ssh_check`. Home machines may SSH on to servers that run Tailscale SSH, without a check — there this period is also the one that protects the servers.
+
 ### `tailscale.ssh_server`
 
 boolean · default `true`

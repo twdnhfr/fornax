@@ -695,6 +695,12 @@ export const FleetSchema = z.strictObject({
        */
       ssh_check: z.string().regex(/^(off|always|\d+[mh])$/, "12h, 1h, 30m, always or off").default("12h"),
       /**
+       * A period of its own for the home machines, e.g. "168h" (a week, the longest Tailscale takes);
+       * default: `ssh_check`. Home machines may SSH on to servers that run Tailscale SSH, without a
+       * check — there this period is also the one that protects the servers.
+       */
+      ssh_check_home: z.string().regex(/^(off|always|\d+[mh])$/, "168h, 12h, 30m, always or off").optional(),
+      /**
        * Tailscale SSH on the servers (true) or plain sshd reached through the tailnet (false — needed
        * for ssh.security_key: only sshd checks your hardware key; Tailscale SSH trusts the device).
        */

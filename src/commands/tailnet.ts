@@ -25,7 +25,7 @@ export async function tailnetPlan(fleet: Fleet) {
     // peers: servers manage each other — SSH between them (root there still only with a forwarded key)
     const sshPorts = [...new Set([fleet.config.ssh.port, ...[...fleet.servers.values()].map((s) => s.ssh?.port ?? fleet.config.ssh.port)])];
     const peers = fleet.config.peers?.enabled ? [{ from: serverTag, to: serverTag, ports: sshPorts, why: "peers: plan and apply from any server" }] : [];
-    desired = desiredPolicy({ current, serverTag, homeTag: HOME_TAG, home: cfg!.home, allow: [...cfg!.allow, ...peers], machines, nameservers, sshCheck: cfg!.ssh_check });
+    desired = desiredPolicy({ current, serverTag, homeTag: HOME_TAG, home: cfg!.home, allow: [...cfg!.allow, ...peers], machines, nameservers, sshCheck: cfg!.ssh_check, sshCheckHome: cfg!.ssh_check_home });
   } catch (e) {
     return fail("config_invalid", `tailscale.allow / home: ${(e as Error).message}`, `machines in the tailnet: ${[...machines.keys()].join(", ")}`);
   }

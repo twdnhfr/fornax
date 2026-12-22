@@ -6,6 +6,7 @@
 - Fix: Redis from packages.redis.io is installed only after `apt-get update` ran with the repository's current key. Before, a new key and a newer Redis in one plan installed Redis from the lists the old key had signed, and a server moving from `distro` to `official` needed a second apply.
 - Fix: the old Redis key goes in the first steps of a plan, before anything runs `apt-get update` — with it and no cached Redis lists, that command fails and stopped the apply before the data module could replace the key. Servers that no longer take Redis from packages.redis.io (`redis.source: distro`, or no `redis` in `services`) kept fornax's `redis.list` and its key; the next plan removes both. An installed Redis stays as it is, but gets no more updates from there. A `redis.list` that fornax did not write is left alone.
 - `fornax plan` warns when the compromised Redis key is still in a file fornax does not manage: `/usr/share/keyrings`, `/etc/apt/keyrings`, `/etc/apt/trusted.gpg` or `/etc/apt/trusted.gpg.d`, as a taken-over server may have it. It names the files and removes nothing: they may hold other keys or belong to a source still in use.
+- New: `tailscale.ssh_check_home` gives the home machines (`tailscale.home`) their own period for a fresh Tailscale login before SSH, e.g. `168h`; without it they keep using `ssh_check`. Every fornax working on a fleet that sets it needs this version.
 
 ## 1.2.1 — 2026-11-25
 

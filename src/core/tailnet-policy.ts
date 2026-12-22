@@ -35,6 +35,8 @@ export interface PolicyInput {
    * needs your Tailscale login (with its second factor) — the home machines (agents) are not asked.
    */
   sshCheck?: string;
+  /** The same for home machines only; default: `sshCheck`. */
+  sshCheckHome?: string;
 }
 
 const TAILNET = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/;
@@ -60,11 +62,11 @@ export function desiredPolicy(i: PolicyInput): Record<string, unknown> {
     ...i.allow.map((a) => ({ action: "accept", src: [target(a.from, i.machines, hosts)], dst: [`${target(a.to, i.machines, hosts)}:${a.ports.join(",")}`] })),
   ];
   // into servers and home machines (which reach the servers in turn) your devices need a fresh login
-  const toMachines = i.sshCheck && i.sshCheck !== "off" ? { action: "check", checkPeriod: i.sshCheck } : { action: "accept" };
+  const check = (period?: string) => (period && period !== "off" ? { action: "check", checkPeriod: period } : { action: "accept" });
   const ssh: unknown[] = [
     { action: "accept", src: ["autogroup:member"], dst: ["autogroup:self"], users: BOTH },
-    { ...toMachines, src: ["autogroup:member"], dst: [i.serverTag], users: BOTH },
-    ...(home ? [{ ...toMachines, src: ["autogroup:member"], dst: [i.homeTag], users: BOTH }, { action: "accept", src: [i.homeTag], dst: [i.serverTag], users: BOTH }] : []),
+    { ...check(i.sshCheck), src: ["autogroup:member"], dst: [i.serverTag], users: BOTH },
+    ...(home ? [{ ...check(i.sshCheckHome ?? i.sshCheck), src: ["autogroup:member"], dst: [i.homeTag], users: BOTH }, { action: "accept", src: [i.homeTag], dst: [i.serverTag], users: BOTH }] : []),
   ];
   const tagOwners = { ...((i.current.tagOwners as Record<string, string[]>) ?? {}), [i.serverTag]: ["autogroup:admin"], ...(home ? { [i.homeTag]: ["autogroup:admin"] } : {}) };
   const { acls: _a, ssh: _s, hosts: _h, tagOwners: _t, ...rest } = i.current;

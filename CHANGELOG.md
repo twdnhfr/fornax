@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.1 — unreleased
+## 1.3.1 — 2026-12-22
 
 - Fix: `fornax backup restore --replace` checks that the files can be put back before it replaces the database. Before, it replaced the database first: a path the site user may not write then stopped the restore with the snapshot's database next to today's files — and the message said "nothing was replaced". Should a restore still fail halfway, the hint now names the database, the paths already replaced and the one it broke off in.
 - Fix: `fornax plan --site` on a server still set up under fornax's old name (anvil) says so again (`legacy_layout`, next: a full plan). It claimed the server was not set up yet and pointed to `server provision`.

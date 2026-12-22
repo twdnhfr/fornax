@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { absent, check, dir, file, packages, service, symlink, type Resource } from "../core/resource.ts";
 import { q } from "../core/shell.ts";
-import { aptRepo, configFiles, DISTROS, HEADER, REPOS, RETIRED_PHP_PPA, SECRETS, type ModuleCtx } from "./common.ts";
+import { aptRepo, configFiles, DISTROS, HEADER, REDIS_KEYRING, REPOS, RETIRED_PHP_PPA, SECRETS, type ModuleCtx } from "./common.ts";
 import { rootKeys } from "./root-access.ts";
 
 const H = `# ${HEADER}\n`;
@@ -28,8 +28,8 @@ export function redisRepoFirst(ctx: ModuleCtx, wantModules: readonly string[]): 
   const owner = ["data", "base"].find((m) => (s.modules as readonly string[]).includes(m) && wantModules.includes(m));
   if (!owner || !s.modules.includes("data")) return [];
   // without the old key there is nothing to hurry: a fresh server gets curl and gnupg from the base module first
-  if (s.services.includes("redis") && s.redis.source === "official") return ctx.facts.oldRedisKey ? aptRepo(ctx, REPOS.redis!, owner).slice(0, 1) : [];
-  const [list, key] = ["/etc/apt/sources.list.d/redis.list", "/etc/apt/keyrings/redis.gpg"];
+  if (officialRedis(s)) return ctx.facts.oldRedisKeys?.includes(REDIS_KEYRING) ? aptRepo(ctx, REPOS.redis!, owner).slice(0, 1) : [];
+  const [list, key] = ["/etc/apt/sources.list.d/redis.list", REDIS_KEYRING];
   return [
     check(
       "redis-repo-gone",
@@ -39,6 +39,20 @@ export function redisRepoFirst(ctx: ModuleCtx, wantModules: readonly string[]): 
       { owner, handler: "apt" },
     ),
   ];
+}
+
+const officialRedis = (s: ModuleCtx["server"]) => s.modules.includes("data") && s.services.includes("redis") && s.redis.source === "official";
+
+/**
+ * The compromised key in files fornax does not manage — a taken-over server's own keyrings, or
+ * trusted.gpg(.d), which apt trusts for every source without signed-by. Such a file may hold other
+ * keys or belong to a source still in use, so fornax says where it is and removes nothing.
+ */
+export function redisKeyWarnings(server: ModuleCtx["server"], facts: ModuleCtx["facts"], states: Record<string, string>): string[] {
+  const replaced = officialRedis(server) || states["check:redis-repo-gone"] === "missing";
+  const left = (facts.oldRedisKeys ?? []).filter((path) => path !== REDIS_KEYRING || !replaced);
+  if (!left.length) return [];
+  return [`${left.join(", ")}: holds packages.redis.io's compromised signing key, and this plan leaves it there — remove the key as Redis describes: https://redis.io/docs/latest/operate/oss_and_stack/install/install-stack/apt/`];
 }
 
 // ---- base ----------------------------------------------------------------------

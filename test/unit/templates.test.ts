@@ -6,8 +6,8 @@ import { absent, dir, file, packages, REFUSED } from "../../src/core/resource.ts
 import { legacyEarly, legacyLate } from "../../src/modules/legacy.ts";
 import { assertOrder, desired } from "../../src/modules/index.ts";
 import { cronConf, daemonConf, poolConf, vhostConf } from "../../src/modules/site.ts";
-import { ufwRules } from "../../src/modules/server.ts";
-import { aptRepo, REPOS } from "../../src/modules/common.ts";
+import { redisKeyWarnings, ufwRules } from "../../src/modules/server.ts";
+import { aptRepo, REDIS_KEYRING, REPOS } from "../../src/modules/common.ts";
 
 const fleet = loadFleet({ cwd: join(import.meta.dir, "..", "..", "examples", "fleet") });
 const server = fleet.servers.get("web-1")!;
@@ -192,20 +192,20 @@ describe("apt keys", () => {
   });
 
   test("a compromised Redis key is replaced before any package step, once; a fresh server gets the key after gnupg", () => {
-    const ids = (oldRedisKey: boolean) => desired(fleet, withRedis("official"), { ...ctx.facts, oldRedisKey }).map((x) => x.id);
+    const ids = (oldRedisKeys: string[]) => desired(fleet, withRedis("official"), { ...ctx.facts, oldRedisKeys }).map((x) => x.id);
     const firstPackages = (x: string[]) => x.findIndex((id) => id.startsWith("packages:"));
 
-    const old = ids(true);
+    const old = ids([REDIS_KEYRING]);
     expect(old.filter((id) => id === "check:apt-key:redis").length).toBe(1);
     expect(old.indexOf("check:apt-key:redis")).toBeLessThan(firstPackages(old));
-    const fresh = ids(false);
+    const fresh = ids(["/etc/apt/trusted.gpg.d/redis.gpg"]); // not fornax's file: nothing to replace
     expect(fresh.indexOf("check:apt-key:redis")).toBeGreaterThan(fresh.indexOf("packages:base"));
     for (const x of [old, fresh]) expect(x).not.toContain("check:redis-repo-gone");
   });
 
   test("servers that no longer take Redis from packages.redis.io lose fornax's source and key first", () => {
     for (const s of [withRedis("distro"), withRedis()]) {
-      const ids = desired(fleet, s, { ...ctx.facts, oldRedisKey: true }).map((x) => x.id);
+      const ids = desired(fleet, s, { ...ctx.facts, oldRedisKeys: [REDIS_KEYRING] }).map((x) => x.id);
       expect(ids).toContain("check:redis-repo-gone");
       expect(ids.indexOf("check:redis-repo-gone")).toBeLessThan(ids.findIndex((id) => id.startsWith("packages:")));
       expect(ids).not.toContain("check:apt-key:redis");
@@ -213,7 +213,7 @@ describe("apt keys", () => {
   });
 
   test("the Redis repo is left alone in plans of other modules and where fornax does not manage data", () => {
-    const facts = { ...ctx.facts, oldRedisKey: true };
+    const facts = { ...ctx.facts, oldRedisKeys: [REDIS_KEYRING] };
     const redis = (r: { id: string }[]) => r.map((x) => x.id).filter((id) => id === "check:redis-repo-gone" || id === "check:apt-key:redis");
     for (const source of ["distro", "official"] as const) {
       const s = withRedis(source);
@@ -221,6 +221,23 @@ describe("apt keys", () => {
       expect(redis(desired(fleet, { ...s, modules: s.modules.filter((m) => m !== "data") }, facts))).toEqual([]);
       expect(redis(desired(fleet, s, facts, { modules: ["base"] })).length).toBe(1);
     }
+  });
+
+  test("the compromised Redis key in files fornax does not manage is a warning; its own file only where the plan leaves it", () => {
+    const own = [REDIS_KEYRING];
+    const other = ["/usr/share/keyrings/redis-archive-keyring.gpg", "/etc/apt/trusted.gpg.d/redis.gpg"];
+    const warn = (s: typeof server, oldRedisKeys: string[], gone = "ok") => redisKeyWarnings(s, { ...ctx.facts, oldRedisKeys }, { "check:redis-repo-gone": gone }).join("\n");
+
+    for (const s of [withRedis("official"), withRedis("distro"), withRedis()]) {
+      expect(warn(s, [])).toBe("");
+      for (const path of other) expect(warn(s, [...own, ...other], "missing")).toContain(path);
+      expect(warn(s, [...own, ...other], "missing")).not.toContain(REDIS_KEYRING);
+    }
+    expect(warn(withRedis("official"), own)).toBe(""); // replaced by the plan
+    expect(warn(withRedis("distro"), own, "missing")).toBe(""); // removed by the plan
+    expect(warn(withRedis("distro"), own)).toContain(REDIS_KEYRING); // a redis.list fornax did not write uses it
+    const adopted = withRedis("official");
+    expect(warn({ ...adopted, modules: adopted.modules.filter((m) => m !== "data") }, own)).toContain(REDIS_KEYRING);
   });
 
   test("a key is taken only with the fingerprints fornax knows", () => {

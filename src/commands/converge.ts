@@ -4,6 +4,7 @@ import { assertPolicies, getServer, loadFleet, sites, type Fleet } from "../core
 import { applyPlan, checkWindow, contentDiffs, loadPlan, makePlan, probe, type Change, type Plan } from "../core/plan.ts";
 import type { Server } from "../core/schema.ts";
 import { assertOrder, desired, preflight, type Scope } from "../modules/index.ts";
+import { redisKeyWarnings } from "../modules/server.ts";
 import { autoSync } from "./secrets.ts";
 import { pushCopy } from "../core/fleet-copy.ts";
 import { peerHost, runnerFor } from "../core/ssh.ts";
@@ -38,7 +39,8 @@ async function buildPlan(fleet: Fleet, server: Server, scope: Scope, ctx: Contex
   assertOrder(server, facts, scope);
   const resources = desired(fleet, server, facts, scope);
   const probed = await probe(fleet, server, resources);
-  const plan = makePlan(fleet, server, resources, probed, scope);
+  const plan = makePlan(fleet, server, resources, probed, scope, redisKeyWarnings(server, facts, probed.states));
+  for (const w of plan.warnings) ctx.log(`warning: ${w}`);
   return { plan, resources };
 }
 

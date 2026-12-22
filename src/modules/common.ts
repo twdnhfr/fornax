@@ -20,8 +20,8 @@ export interface Facts {
   codename: string;
   /** Ubuntu version, e.g. "24.04". */
   version: string;
-  /** /etc/apt/keyrings/redis.gpg is still packages.redis.io's compromised key (COMPROMISED_REDIS_KEY). */
-  oldRedisKey?: boolean;
+  /** Key files apt may trust that still hold packages.redis.io's compromised key (COMPROMISED_REDIS_KEY). */
+  oldRedisKeys?: string[];
   /** Whether packages.sury.org/php serves this Ubuntu release (several PHP versions side by side). */
   phpRepo: boolean;
   /** keep: the server's own binary, left as it is (a peer host without a build for its architecture). */
@@ -140,6 +140,8 @@ export const RETIRED_PHP_PPA = ["/etc/apt/sources.list.d/ondrej-php.list", "/etc
 
 /** packages.redis.io's signing key until 2026-12-16: compromised and revoked, says Redis. */
 export const COMPROMISED_REDIS_KEY = "54318FA4052D1E61A6B6F7BB5F4349D6BF53AA0C";
+/** Where fornax itself keeps the key of packages.redis.io (aptRepo). */
+export const REDIS_KEYRING = "/etc/apt/keyrings/redis.gpg";
 
 /** Shell expression: the primary-key fingerprints in a key file (armored or binary), sorted, space-separated. */
 export const keyFingerprints = (path: string) =>

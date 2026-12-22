@@ -46,7 +46,8 @@ export async function isProvisioned(fleet: Fleet, server: Server): Promise<boole
  * half-way (no nginx, PHP or users' directories of fornax there): refused, with the step that comes first.
  */
 export function assertOrder(server: Server, facts: ModuleCtx["facts"], scope: Scope): void {
-  if (!scope.sites.length || facts.provisioned || !server.modules.includes("web")) return;
+  // a server from before the rename is set up, under the old paths: desired() says what it needs (legacy_layout)
+  if (!scope.sites.length || facts.provisioned || facts.legacy || !server.modules.includes("web")) return;
   fail("not_provisioned", `${server.server} is not set up yet — a plan of only ${scope.sites.join(", ")} would stop half-way (no nginx and PHP from fornax there)`, "the first setup installs the server and all its sites in one go", `fornax server provision ${server.server}`);
 }
 

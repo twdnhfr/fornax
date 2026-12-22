@@ -300,6 +300,17 @@ describe("order of steps", () => {
       expect((e as { next?: string }).next).toBe("fornax server provision web-1");
     }
   });
+  test("a server still under fornax's old name is sent to the full plan that moves it, not to provision", () => {
+    const legacy = { ...facts, legacy: true };
+    const scope = { modules: [], sites: ["shop.example.com"] };
+    expect(() => assertOrder(server, legacy, scope)).not.toThrow();
+    try {
+      desired(fleet, server, legacy, scope);
+      expect.unreachable();
+    } catch (e) {
+      expect(e).toMatchObject({ code: "legacy_layout", next: "fornax plan web-1" });
+    }
+  });
   test("the whole server, its modules, a set-up server and servers without fornax's web stack pass", () => {
     expect(() => assertOrder(server, facts, { modules: [], sites: [] })).not.toThrow();
     expect(() => assertOrder(server, facts, { modules: ["base", "access"], sites: [] })).not.toThrow();

@@ -16,8 +16,8 @@ import { remoteBinary } from "../core/binary.ts";
 import { downloadRelease } from "../core/update.ts";
 import { VERSION } from "../core/version.ts";
 import { notice } from "../core/notice.ts";
-import { DISTROS, SUPPORTED_UBUNTU, type ModuleCtx } from "./common.ts";
-import { retirePhpPpa, SERVER_MODULES, serverFiles, serverRetire } from "./server.ts";
+import { COMPROMISED_REDIS_KEY, DISTROS, keyFingerprints, SUPPORTED_UBUNTU, type ModuleCtx } from "./common.ts";
+import { redisRepoFirst, retirePhpPpa, SERVER_MODULES, serverFiles, serverRetire } from "./server.ts";
 import { siteResources, deployResources } from "./site.ts";
 import { detachResources } from "../forge/detach.ts";
 import { LEGACY_GONE, legacyEarly, legacyLate } from "./legacy.ts";
@@ -29,6 +29,9 @@ export interface Scope {
 
 /** The web module's directory: there once a full plan (provision) set the server up — live, whichever machine did it. */
 const PROVISIONED = "[ -d /etc/nginx/fornax ]";
+
+/** Shell: true when fornax's keyring for packages.redis.io still holds the compromised key. */
+export const OLD_REDIS_KEY = `[ -f /etc/apt/keyrings/redis.gpg ] && [ "${keyFingerprints("/etc/apt/keyrings/redis.gpg")}" = ${COMPROMISED_REDIS_KEY} ]`;
 
 /** Whether fornax set the server's web stack up (always true for servers whose web stack fornax does not manage). */
 export async function isProvisioned(fleet: Fleet, server: Server): Promise<boolean> {
@@ -88,6 +91,7 @@ export async function preflight(fleet: Fleet, server: Server): Promise<ModuleCtx
   const out = await runnerFor(fleet, server).run(`${FACT_FN}
 . /etc/os-release; fact id "$ID"; fact codename "$VERSION_CODENAME"; fact version "$VERSION_ID"; fact arch "$(uname -m)"
 case "$VERSION_CODENAME" in noble|resolute) fact php_repo yes;; *) curl -fsI --max-time 10 "https://packages.sury.org/php/dists/$VERSION_CODENAME/Release" >/dev/null 2>&1 && fact php_repo yes || fact php_repo no;; esac
+${OLD_REDIS_KEY} && fact old_redis_key yes
 ${LEGACY_GONE} || fact legacy yes
 id -u anvil >/dev/null 2>&1 && ! id -u fornax >/dev/null 2>&1 && fact legacy_admin yes
 ${PROVISIONED} && fact provisioned yes
@@ -131,7 +135,7 @@ true`);
     const listed = Bun.spawnSync(["ssh-add", "-L"], { env: { ...process.env, SSH_AUTH_SOCK: await agent }, stdout: "pipe" }).stdout.toString();
     fleetKey = listed.split("\n").find((l) => l.startsWith("ssh-"))?.split(/\s+/).slice(0, 2).join(" ");
   }
-  return { arch, codename: one(f, "codename")!, version, phpRepo, binary, heartbeat, ntfyToken, composerAuth, fleetKey, legacy: one(f, "legacy") === "yes", legacyAdmin: one(f, "legacy_admin") === "yes", provisioned: one(f, "provisioned") === "yes" };
+  return { arch, codename: one(f, "codename")!, version, phpRepo, oldRedisKey: one(f, "old_redis_key") === "yes", binary, heartbeat, ntfyToken, composerAuth, fleetKey, legacy: one(f, "legacy") === "yes", legacyAdmin: one(f, "legacy_admin") === "yes", provisioned: one(f, "provisioned") === "yes" };
 }
 
 /**
@@ -149,7 +153,7 @@ export function desired(fleet: Fleet, server: Server, facts: ModuleCtx["facts"],
   }
   // /etc in git first: everything after it is part of the server's history (full plans and bootstrap)
   const withHistory = !scope?.sites?.length && (!scope?.modules?.length || scope.modules.includes("base"));
-  const r: Resource[] = [pendingHandlers(), ...(scope?.sites?.length ? [] : retirePhpPpa(ctx, wantModules)), ...legacyEarly(ctx), ...(withHistory ? [...historyResources(ctx), ...rootAccessResources(ctx)] : [])];
+  const r: Resource[] = [pendingHandlers(), ...(scope?.sites?.length ? [] : [...retirePhpPpa(ctx, wantModules), ...redisRepoFirst(ctx, wantModules)]), ...legacyEarly(ctx), ...(withHistory ? [...historyResources(ctx), ...rootAccessResources(ctx)] : [])];
   // taken-over files fornax's own replace go first: removed in the same apply, before the reload that checks both
   if (!scope?.sites?.length) r.push(...serverRetire(ctx));
   for (const m of MODULES) {

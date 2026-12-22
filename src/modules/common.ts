@@ -20,6 +20,8 @@ export interface Facts {
   codename: string;
   /** Ubuntu version, e.g. "24.04". */
   version: string;
+  /** /etc/apt/keyrings/redis.gpg is still packages.redis.io's compromised key (COMPROMISED_REDIS_KEY). */
+  oldRedisKey?: boolean;
   /** Whether packages.sury.org/php serves this Ubuntu release (several PHP versions side by side). */
   phpRepo: boolean;
   /** keep: the server's own binary, left as it is (a peer host without a build for its architecture). */
@@ -136,8 +138,11 @@ export const REPOS: Record<string, AptRepo> = {
  */
 export const RETIRED_PHP_PPA = ["/etc/apt/sources.list.d/ondrej-php.list", "/etc/apt/keyrings/ondrej-php.gpg"];
 
+/** packages.redis.io's signing key until 2026-12-16: compromised and revoked, says Redis. */
+export const COMPROMISED_REDIS_KEY = "54318FA4052D1E61A6B6F7BB5F4349D6BF53AA0C";
+
 /** Shell expression: the primary-key fingerprints in a key file (armored or binary), sorted, space-separated. */
-const keyFingerprints = (path: string) =>
+export const keyFingerprints = (path: string) =>
   `$(h="$(mktemp -d)"; gpg --homedir "$h" --batch --with-colons --show-keys ${path} 2>/dev/null | awk -F: '$1=="pub"{p=1;next} $1=="fpr"&&p{print $10;p=0}' | sort -u | paste -sd ' ' -; rm -rf "$h")`;
 
 export function aptRepo(ctx: ModuleCtx, repo: AptRepo, owner: string): Resource[] {

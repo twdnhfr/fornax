@@ -191,6 +191,38 @@ describe("apt keys", () => {
     expect(flush).toBeLessThan(steps.indexOf("install -y -qq redis-server"));
   });
 
+  test("a compromised Redis key is replaced before any package step, once; a fresh server gets the key after gnupg", () => {
+    const ids = (oldRedisKey: boolean) => desired(fleet, withRedis("official"), { ...ctx.facts, oldRedisKey }).map((x) => x.id);
+    const firstPackages = (x: string[]) => x.findIndex((id) => id.startsWith("packages:"));
+
+    const old = ids(true);
+    expect(old.filter((id) => id === "check:apt-key:redis").length).toBe(1);
+    expect(old.indexOf("check:apt-key:redis")).toBeLessThan(firstPackages(old));
+    const fresh = ids(false);
+    expect(fresh.indexOf("check:apt-key:redis")).toBeGreaterThan(fresh.indexOf("packages:base"));
+    for (const x of [old, fresh]) expect(x).not.toContain("check:redis-repo-gone");
+  });
+
+  test("servers that no longer take Redis from packages.redis.io lose fornax's source and key first", () => {
+    for (const s of [withRedis("distro"), withRedis()]) {
+      const ids = desired(fleet, s, { ...ctx.facts, oldRedisKey: true }).map((x) => x.id);
+      expect(ids).toContain("check:redis-repo-gone");
+      expect(ids.indexOf("check:redis-repo-gone")).toBeLessThan(ids.findIndex((id) => id.startsWith("packages:")));
+      expect(ids).not.toContain("check:apt-key:redis");
+    }
+  });
+
+  test("the Redis repo is left alone in plans of other modules and where fornax does not manage data", () => {
+    const facts = { ...ctx.facts, oldRedisKey: true };
+    const redis = (r: { id: string }[]) => r.map((x) => x.id).filter((id) => id === "check:redis-repo-gone" || id === "check:apt-key:redis");
+    for (const source of ["distro", "official"] as const) {
+      const s = withRedis(source);
+      expect(redis(desired(fleet, s, facts, { modules: ["php"] }))).toEqual([]);
+      expect(redis(desired(fleet, { ...s, modules: s.modules.filter((m) => m !== "data") }, facts))).toEqual([]);
+      expect(redis(desired(fleet, s, facts, { modules: ["base"] })).length).toBe(1);
+    }
+  });
+
   test("a key is taken only with the fingerprints fornax knows", () => {
     const [key] = aptRepo(ctx, REPOS.nginx!, "t");
     expect(key!.probe).toContain("'573BFD6B3D8FBC641079A6ABABF5BD827BD9BF62 8540A6F18833A80E9C1653A42FD21310B49F6B46 9E9BE90EACBCDE69FE9B204CBCDCD8A38D88A2B3'");

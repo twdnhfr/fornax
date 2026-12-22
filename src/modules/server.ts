@@ -17,6 +17,30 @@ export function retirePhpPpa(ctx: ModuleCtx, wantModules: readonly string[]): Re
   return RETIRED_PHP_PPA.map((path) => absent(path, { owner, handler: "apt", summary: `remove ${path} (the ondrej/php PPA is frozen, PHP comes from packages.sury.org)` }));
 }
 
+/**
+ * packages.redis.io at the very start of a plan, for the same reason: with the compromised key,
+ * `apt-get update` warns or fails. Where Redis comes from there, the key is replaced (the data module's
+ * own step, only earlier); elsewhere the source and key fornax wrote once go. A redis.list fornax did
+ * not write stays.
+ */
+export function redisRepoFirst(ctx: ModuleCtx, wantModules: readonly string[]): Resource[] {
+  const s = ctx.server;
+  const owner = ["data", "base"].find((m) => (s.modules as readonly string[]).includes(m) && wantModules.includes(m));
+  if (!owner || !s.modules.includes("data")) return [];
+  // without the old key there is nothing to hurry: a fresh server gets curl and gnupg from the base module first
+  if (s.services.includes("redis") && s.redis.source === "official") return ctx.facts.oldRedisKey ? aptRepo(ctx, REPOS.redis!, owner).slice(0, 1) : [];
+  const [list, key] = ["/etc/apt/sources.list.d/redis.list", "/etc/apt/keyrings/redis.gpg"];
+  return [
+    check(
+      "redis-repo-gone",
+      "remove packages.redis.io and its key (this server does not take Redis from there)",
+      `! grep -qsxF ${q(`# ${HEADER}`)} ${list}`,
+      `fornax_backup apt ${key}; fornax_backup apt ${list}; rm -f ${key} ${list}`,
+      { owner, handler: "apt" },
+    ),
+  ];
+}
+
 // ---- base ----------------------------------------------------------------------
 
 export function base(ctx: ModuleCtx): Resource[] {

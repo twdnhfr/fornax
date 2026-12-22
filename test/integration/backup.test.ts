@@ -189,7 +189,9 @@ describe("backups, 1Password and sudo", () => {
     // like a hand-made setup: default privileges of the superuser the app's role cannot restore
     sql.pg("ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON TABLES TO app;");
     sql.my("CREATE TABLE notes (t text); INSERT INTO notes VALUES ('keep me too');");
-    asRoot(ip, "mkdir -p /home/app/app.test/storage/app && echo upload-1 > /home/app/app.test/storage/app/a.txt && mkdir -p /home/legacy/legacy.test/uploads && echo legacy-file > /home/legacy/legacy.test/uploads/b.txt");
+    // written by the sites themselves, as uploads are: a restore puts them back with the site user's rights
+    asRoot(ip, `runuser -u app -- bash -c "mkdir -p ~app/app.test/storage/app && echo upload-1 > ~app/app.test/storage/app/a.txt"
+runuser -u legacy -- bash -c "mkdir -p ~legacy/legacy.test/uploads && echo legacy-file > ~legacy/legacy.test/uploads/b.txt"`);
     const r = await fornax("backup", "run", "srv");
     if (r.code !== 0) console.error(JSON.stringify(r.json, null, 2), r.err);
     expect(r.code).toBe(0);
@@ -217,6 +219,16 @@ describe("backups, 1Password and sudo", () => {
     expect(sql.pg("SELECT count(*) FROM notes")).toBe("0");
     expect(asRoot(ip, `cat ${r.json.files.restored_to}/storage/app/a.txt`).trim()).toBe("upload-1");
     expect(asRoot(ip, `stat -c %U ${r.json.files.restored_to}`).trim()).toBe("app");
+  }, 300_000);
+
+  test("restore --replace leaves the database alone when the files cannot be put back", async () => {
+    asRoot(ip, "chown root: /home/app/app.test/storage");
+    const r = await fornax("backup", "restore", "app.test", "--replace", "--confirm=app.test");
+    asRoot(ip, "chown app: /home/app/app.test/storage");
+    expect(r.json.code).toBe("restore_failed");
+    expect(r.json.error).toContain("cannot write /home/app/app.test/storage");
+    expect(r.json.hint).toStartWith("nothing was replaced; the unpacked files are in /home/app/app.test/.restore-");
+    expect(sql.pg("SELECT count(*) FROM notes")).toBe("0"); // emptied by the test above, "keep me" in the snapshot
   }, 300_000);
 
   test("restore --replace needs the site name and then overwrites", async () => {

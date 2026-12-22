@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1 — unreleased
+
+- Fix: `fornax backup restore --replace` checks that the files can be put back before it replaces the database. Before, it replaced the database first: a path the site user may not write then stopped the restore with the snapshot's database next to today's files — and the message said "nothing was replaced". Should a restore still fail halfway, the hint now names the database, the paths already replaced and the one it broke off in.
+
 ## 1.3.0 — 2026-12-22
 
 - **Security: packages.redis.io has a new signing key — plan and apply every server with `redis.source: official`.** Redis [reports](https://redis.io/docs/latest/operate/oss_and_stack/install/install-stack/apt/) that the old key (`54318FA4052D1E61A6B6F7BB5F4349D6BF53AA0C`) was compromised and is revoked; since 2026-12-16 the repository is signed with a new one (fingerprint `7D18B3118601AE8E7164060C1DAFBC586C45B649`, from `https://packages.redis.io/keys/deb`). Updating fornax alone changes nothing on a server: it trusts the old key and gets no Redis updates until a full plan (or `--module data`) is applied. Servers that always had Ubuntu's Redis (`distro`, the default) never had the key.

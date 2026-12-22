@@ -314,8 +314,33 @@ export function unpackScript(site: { user: string; root: string }, source: strin
   return `set -o pipefail; ${source} | ${asUser(site.user, user)}`;
 }
 
-/** What replaceScript prints after each path it has put back. */
+/** What replaceScript prints before it touches a path, and after it has put it back. */
+export const REPLACING = "@@replacing";
 export const REPLACED = "@@replaced";
+
+/** What a --replace that failed has changed by then: the live database `db` (if it was replaced) and the paths replaceScript reported in `out`. */
+export function replaceFailureHint(db: string | undefined, out: string, unpacked: string): string {
+  const reported = (mark: string) => out.split("\n").filter((l) => l.startsWith(`${mark} `)).map((l) => l.slice(mark.length + 1));
+  const done = reported(REPLACED);
+  const partly = reported(REPLACING).filter((p) => !done.includes(p));
+  const all = [...(db ? [`the database ${db}`] : []), ...done];
+  const changed = [all.length ? `already replaced: ${all.join(", ")}` : "", partly.length ? `partly replaced: ${partly.join(", ")}` : ""].filter(Boolean);
+  return `${changed.length ? `${changed.join("; ")} — everything else is as it was` : "nothing was replaced"}; the unpacked files are in ${unpacked}`;
+}
+
+const replacePairs = (site: { root: string; paths: string[] }, unpacked: string) => site.paths.map((p) => ({ p, from: posix.join(unpacked, unpackedPath(site, p)) }));
+
+const writableChecks = (pairs: ReturnType<typeof replacePairs>) =>
+  pairs.map(
+    ({ p, from }) =>
+      // into an existing directory rsync writes inside it; a file (or a path not there yet) is put in place in its parent
+      `if { [ -L ${q(from)} ] || [ -e ${q(from)} ]; }; then if [ -d ${q(p)} ] && [ ! -L ${q(p)} ]; then w=${q(p)}; else w="$(dirname -- ${q(p)})"; fi; [ -w "$w" ] || { echo ${q(`cannot write ${p}`)} as "$(id -un)" >&2; exit 1; }; fi`,
+  );
+
+/** Only the checks of replaceScript: run before the database is replaced, so what they find stops the restore with everything as it was. */
+export function replaceCheckScript(site: { user: string; root: string; paths: string[] }, unpacked: string): string {
+  return asUser(site.user, ["set -e", ...writableChecks(replacePairs(site, unpacked))].join("\n"));
+}
 
 /**
  * --replace: every site path that is in the unpacked tree goes over the live one, as the site user
@@ -324,21 +349,15 @@ export const REPLACED = "@@replaced";
  * user may not write stops the restore before it starts, not halfway; what is put back is printed.
  */
 export function replaceScript(site: { user: string; root: string; paths: string[] }, unpacked: string): string {
-  const pairs = site.paths.map((p) => ({ p, from: posix.join(unpacked, unpackedPath(site, p)) }));
-  const held = (from: string) => `{ [ -L ${q(from)} ] || [ -e ${q(from)} ]; }`;
-  const checks = pairs.map(
-    ({ p, from }) =>
-      // into an existing directory rsync writes inside it; a file (or a path not there yet) is put in place in its parent
-      `if ${held(from)}; then if [ -d ${q(p)} ] && [ ! -L ${q(p)} ]; then w=${q(p)}; else w="$(dirname -- ${q(p)})"; fi; [ -w "$w" ] || { echo ${q(`cannot write ${p}`)} as "$(id -un)" >&2; exit 1; }; fi`,
-  );
+  const pairs = replacePairs(site, unpacked);
   // --ignore-times: a live file changed within the second of the snapshot's and of the same size is
   // still the wrong one — rsync's quick check would keep it
   const moves = pairs.map(
-    ({ p, from }) => `if [ -L ${q(from)} ] || [ -f ${q(from)} ]; then rsync -a --ignore-times -- ${q(from)} ${q(p)}; echo ${q(`${REPLACED} ${p}`)}
-elif [ -d ${q(from)} ]; then rsync -a --ignore-times --delete -- ${q(from + "/")} ${q(p)}; echo ${q(`${REPLACED} ${p}`)}
+    ({ p, from }) => `if [ -L ${q(from)} ] || [ -f ${q(from)} ]; then echo ${q(`${REPLACING} ${p}`)}; rsync -a --ignore-times -- ${q(from)} ${q(p)}; echo ${q(`${REPLACED} ${p}`)}
+elif [ -d ${q(from)} ]; then echo ${q(`${REPLACING} ${p}`)}; rsync -a --ignore-times --delete -- ${q(from + "/")} ${q(p)}; echo ${q(`${REPLACED} ${p}`)}
 fi`,
   );
-  return asUser(site.user, ["set -e", ...checks, ...moves, `rm -rf -- ${q(unpacked)}`].join("\n"));
+  return asUser(site.user, ["set -e", ...writableChecks(pairs), ...moves, `rm -rf -- ${q(unpacked)}`].join("\n"));
 }
 
 export interface RestoreResult {
@@ -397,8 +416,26 @@ export function restore(domain: string, snapshot: string, what: { db: boolean; f
   // snapshots taken before the rename keep their dump under the old staging path
   const stage = [cfg.staging, "/var/lib/anvil/backup-staging"].map((s) => join(tmp, s, domain)).find((p) => existsSync(p)) ?? join(tmp, cfg.staging, domain);
 
-  if (what.db && site.db) {
-    const db = site.db;
+  // side by side: the user's own new restore-<stamp>/; --replace: unpacked next to the live data, then moved over it.
+  // A snapshot from before the packing holds the paths as restic read them as root: root tars them out
+  // of its own tmp directory, and the site user unpacks that like its own tar.
+  const dest = join(site.root, replace ? `.restore-${stamp}` : `restore-${stamp}`);
+  const unpack = () => {
+    const u = sh(["bash", "-c", unpackScript(site, own ? packedSource(file, own.next) : restoredSource(tmp, site.paths), dest)]);
+    if (u.code !== 0) throw new FornaxError("backup_error", `unpacking the files as ${site.user}: ${u.err.trim().split("\n").slice(-3).join(" | ")}`);
+  };
+  const putBack = (script: string) => {
+    const m = sh(["bash", "-c", script]);
+    if (m.code !== 0) throw new FornaxError("backup_error", `putting the files back as ${site.user}: ${m.err.trim().split("\n").slice(-3).join(" | ")}`, replaceFailureHint(result.db?.restored_into, m.out, dest));
+  };
+  // the live database goes only once the files are known to follow: a full disk or a path the user may
+  // not write would otherwise leave the snapshot's database next to today's files
+  if (what.files && replace) {
+    unpack();
+    putBack(replaceCheckScript(site, dest));
+  }
+
+  const restoreDb = (db: NonNullable<typeof site.db>) => {
     const target = replace ? db.name : `${db.name}_restore_${stamp}`;
     if (db.engine === "postgres") {
       const dumpFile = join(stage, "db.pgdump");
@@ -446,28 +483,21 @@ export function restore(domain: string, snapshot: string, what: { db: boolean; f
       if (p.code !== 0) throw new FornaxError("backup_error", `mysql import: ${p.err.trim()}`);
     }
     result.db = { restored_into: target, replaced: replace };
+  };
+  if (what.db && site.db) {
+    try {
+      restoreDb(site.db);
+    } catch (e) {
+      if (!(what.files && replace)) throw e;
+      sh(["bash", "-c", asUser(site.user, `rm -rf -- ${q(dest)}`)]);
+      throw e instanceof FornaxError ? new FornaxError(e.code, e.message, "the site's files are as they were") : e;
+    }
   }
 
   if (what.files) {
-    // side by side: the user's own new restore-<stamp>/; --replace: unpacked next to the live data, then moved over it.
-    // A snapshot from before the packing holds the paths as restic read them as root: root tars them out
-    // of its own tmp directory, and the site user unpacks that like its own tar.
-    const dest = join(site.root, replace ? `.restore-${stamp}` : `restore-${stamp}`);
-    const source = own ? packedSource(file, own.next) : restoredSource(tmp, site.paths);
-    const u = sh(["bash", "-c", unpackScript(site, source, dest)]);
-    if (u.code !== 0) throw new FornaxError("backup_error", `unpacking the files as ${site.user}: ${u.err.trim().split("\n").slice(-3).join(" | ")}`);
-    if (replace) {
-      const m = sh(["bash", "-c", replaceScript(site, dest)]);
-      if (m.code !== 0) {
-        const done = m.out.split("\n").filter((l) => l.startsWith(`${REPLACED} `)).map((l) => l.slice(REPLACED.length + 1));
-        throw new FornaxError(
-          "backup_error",
-          `putting the files back as ${site.user}: ${m.err.trim().split("\n").slice(-3).join(" | ")}`,
-          `${done.length ? `already replaced: ${done.join(", ")} — the other paths are as they were` : "nothing was replaced"}; the unpacked files are in ${dest}`,
-        );
-      }
-      result.files = { restored_to: site.root, replaced: true };
-    } else result.files = { restored_to: dest, replaced: false };
+    if (replace) putBack(replaceScript(site, dest));
+    else unpack();
+    result.files = { restored_to: replace ? site.root : dest, replaced: replace };
   }
   rmSync(tmp, { recursive: true, force: true });
   return result;

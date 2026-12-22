@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { outsideClash, packedSource, readRootMember, REPLACED, replaceScript, restoredSource, rootMember, unpackedPath, unpackScript } from "../../src/remote/backup.ts";
+import { outsideClash, packedSource, readRootMember, REPLACED, replaceCheckScript, replaceFailureHint, REPLACING, replaceScript, restoredSource, rootMember, unpackedPath, unpackScript } from "../../src/remote/backup.ts";
 
 describe("a site's packed snapshot", () => {
   test("starts with fornax's own member, which reads back with its size and where the site user's tar begins", () => {
@@ -95,5 +95,21 @@ describe("restoring the files of a snapshot", () => {
     const removals = s.match(/rm -rf[^\n]*/g) ?? [];
     expect(removals).toHaveLength(1);
     expect(removals[0]).toStartWith("rm -rf -- '\\''/home/shop/shop.example.com/.restore-1'\\''");
+  });
+
+  test("the checks alone, run before the database is replaced, change nothing", () => {
+    const s = replaceCheckScript(site, "/home/shop/shop.example.com/.restore-1");
+    expect(s).toContain("setpriv --reuid='shop'");
+    for (const p of ["/home/shop/shop.example.com/storage", "/home/shop/shop.example.com/.env", "/var/data/shop"]) expect(s).toContain(`cannot write ${p}`);
+    expect(s).not.toMatch(/rsync|rm -/);
+  });
+
+  test("a failed --replace names what it changed: the database, whole paths, and the one it broke off in", () => {
+    const dir = "/home/shop/shop.example.com/.restore-1";
+    expect(replaceFailureHint(undefined, "", dir)).toBe(`nothing was replaced; the unpacked files are in ${dir}`);
+    expect(replaceFailureHint("shop", "", dir)).toBe(`already replaced: the database shop — everything else is as it was; the unpacked files are in ${dir}`);
+    const out = `${REPLACING} /a/storage\n${REPLACED} /a/storage\n${REPLACING} /a/.env\n`;
+    expect(replaceFailureHint("shop", out, dir)).toBe(`already replaced: the database shop, /a/storage; partly replaced: /a/.env — everything else is as it was; the unpacked files are in ${dir}`);
+    expect(replaceFailureHint(undefined, `${REPLACING} /a/storage\n`, dir)).toBe(`partly replaced: /a/storage — everything else is as it was; the unpacked files are in ${dir}`);
   });
 });

@@ -1,7 +1,8 @@
 /**
  * A server set up under fornax's old name (anvil) moves over in one plan + apply — nothing lost,
- * nothing doubled. The old side is the real thing: the last commit before the rename, run from a
- * git worktree. On OrbStack: a server (clone of `fornax-base`) and a Storage Box stand-in.
+ * nothing doubled. The old side is the real thing: the last Linux build of anvil, which this repo's
+ * history no longer holds — a binary in `.dev/` (or where FORNAX_OLD_ANVIL says); without it the test is
+ * skipped. On OrbStack: a server (clone of `fornax-base`) and a Storage Box stand-in, where anvil runs.
  *
  * Covers: secrets, keys and deploy history kept · old units, programs and files gone · deploys,
  * the webhook under both paths, backups (old snapshots included), restores and certificate
@@ -9,28 +10,30 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { machineIp } from "./fakes.ts";
 
 const ROOT = join(import.meta.dir, "..", "..");
 const KEY = join(ROOT, ".dev", "id_ed25519");
-/** The last commit before the rename. */
-const OLD_COMMIT = "95dff99";
+/** anvil 0.1.0 for Linux on arm64, built 2026-10-23; its file name must stay: it uploads itself to the server. */
+const ANVIL = process.env.FORNAX_OLD_ANVIL ?? join(ROOT, ".dev", "anvil-linux-arm64");
+const haveAnvil = existsSync(ANVIL);
+if (!haveAnvil) console.error(`skipped: no ${ANVIL} (the last build under fornax's old name)`);
 const ID = Date.now().toString(36);
 const SERVER = `fornax-rn-srv-${ID}`;
 const BOX = `fornax-rn-box-${ID}`;
 const SITE = "app.rn.test";
-const fleet = mkdtempSync(join(tmpdir(), "fornax-rn-fleet-"));
-const oldTree = join(mkdtempSync(join(tmpdir(), "fornax-rn-old-")), "anvil");
+// the real path: OrbStack's machines see the Mac's folders under it
+const fleet = realpathSync(mkdtempSync(join(tmpdir(), "fornax-rn-fleet-")));
 let ip = "";
 let boxIp = "";
 const env = { ...process.env, BOX_PW: "box-secret-pw" };
 
 async function cli(which: "anvil" | "fornax", ...args: string[]) {
-  const entry = which === "anvil" ? join(oldTree, "src", "cli.ts") : join(ROOT, "src", "cli.ts");
-  const p = Bun.spawn(["bun", entry, ...args, "--json"], { cwd: fleet, env, stdout: "pipe", stderr: "pipe" });
+  const cmd = which === "anvil" ? ["orb", "-m", BOX, "-u", "root", "-w", fleet, "env", `BOX_PW=${env.BOX_PW}`, ANVIL] : ["bun", join(ROOT, "src", "cli.ts")];
+  const p = Bun.spawn([...cmd, ...args, "--json"], { cwd: fleet, env, stdout: "pipe", stderr: "pipe" });
   const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
   const code = await p.exited;
   let json: any;
@@ -88,12 +91,7 @@ let oldSnapshot = "";
 let oldRelease = "";
 
 beforeAll(async () => {
-  // the old CLI: a worktree of the last commit before the rename, sharing node_modules
-  mkdirSync(join(oldTree, ".."), { recursive: true });
-  const wt = Bun.spawnSync(["git", "-C", ROOT, "worktree", "add", "--detach", oldTree, OLD_COMMIT], { stderr: "pipe" });
-  if (wt.exitCode !== 0) throw new Error(wt.stderr.toString());
-  symlinkSync(join(ROOT, "node_modules"), join(oldTree, "node_modules"));
-
+  if (!haveAnvil) return;
   [ip, boxIp] = await Promise.all([machine(SERVER), machine(BOX)]);
   for (let i = 0; i < 30; i++) {
     try {
@@ -153,12 +151,12 @@ sites:
 }, 900_000);
 
 afterAll(() => {
+  if (!haveAnvil) return;
   if (process.env.FORNAX_KEEP_VMS) console.error(`kept: ${SERVER} (${ip}) ${BOX} (${boxIp}), fleet ${fleet}`);
   else for (const m of [SERVER, BOX]) Bun.spawnSync(["orb", "delete", "-f", m]);
-  Bun.spawnSync(["git", "-C", ROOT, "worktree", "remove", "--force", oldTree]);
 });
 
-describe("a server set up by anvil moves over to fornax", () => {
+describe.skipIf(!haveAnvil)("a server set up by anvil moves over to fornax", () => {
   test("the old anvil sets the server up, deploys and backs up", async () => {
     const p = await cli("anvil", "server", "provision", "srv");
     if (p.code !== 0) console.error(JSON.stringify(p.json, null, 2).slice(0, 3000));
@@ -226,7 +224,7 @@ describe("a server set up by anvil moves over to fornax", () => {
     expect(r.code).toBe(0);
     expect(onServer(`mysql -N -e "SELECT t FROM ${r.json.db.restored_into}.notes"`).trim()).toBe("from anvil");
     expect(onServer(`grep -h webroot_path /etc/letsencrypt/renewal/${SITE}.conf`)).toContain("/var/lib/fornax/acme");
-    onServer(`REQUESTS_CA_BUNDLE=/opt/pebble/pebble.minica.pem certbot renew --cert-name ${SITE} --force-renewal --quiet`);
+    onServer(`REQUESTS_CA_BUNDLE=/opt/pebble/pebble.minica.pem certbot renew --cert-name ${SITE} --force-renewal --no-random-sleep-on-renew --quiet`);
     expect((await cli("fornax", "health", "srv")).json.status).not.toBe("crit");
   }, 900_000);
 });

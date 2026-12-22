@@ -82,11 +82,13 @@ for f in /var/tmp/check/*/*.tar; do fact "list.$(basename "$f" .tar)" "$(tar -tv
 # root's files: in no snapshot, and where they were
 fact leaked "$(grep -rla ${SECRET} /var/tmp/check)"
 fact kept "$(cat /etc/v-shop/files/secret /etc/v-blog/secret /etc/v-gone/secret /home/logs/logs.test/storage/logs/root.log)"
-# the database comes back from fornax's own first member; the files are left to the next step
+# the database comes back from fornax's own first member, the files from the user's part, as the user
 out="$(/t/fornax backup-agent restore shop.test --db --json 2>&1)"; fact db.exit "$?"; fact db.out "$out"
 fact db.import "$(cat /var/tmp/mysql-import.sql)"
 fact db.dump "$(mysqldump --databases shop)"
 out="$(/t/fornax backup-agent restore shop.test --files --json 2>&1)"; fact files.exit "$?"; fact files.out "$out"
+fact files.tree "$(cd /home/shop/shop.test/restore-* && find . -mindepth 1 -printf '%P %y %u %l\\n' | sort)"
+fact files.leaked "$(grep -rla ${SECRET} /home/shop/shop.test/restore-*)"
 `;
 
 const facts = new Map<string, string>();
@@ -164,12 +166,19 @@ describe.skipIf(!docker)("backups of paths in a home, as root in a container", (
     expect(fact("run.exit")).toBe("1");
   });
 
-  test("the database restores from fornax's own member; the files wait for the next step", () => {
+  test("the database restores from fornax's own member, the files side by side as the site user — links as links, nothing of root's", () => {
     expect(fact("db.exit")).toBe("0");
     const db = JSON.parse(fact("db.out")) as { db: { restored_into: string } };
     expect(db.db.restored_into).toMatch(/^shop_restore_\d{14}$/);
     expect(fact("db.import")).toBe(fact("db.dump").replaceAll("`shop`", `\`${db.db.restored_into}\``));
-    expect(fact("files.exit")).not.toBe("0");
-    expect(JSON.parse(fact("files.out")).error).toContain("were packed by shop");
+    expect(fact("files.exit")).toBe("0");
+    const files = JSON.parse(fact("files.out")) as { files: { restored_to: string; replaced: boolean } };
+    expect(files.files.restored_to).toMatch(/^\/home\/shop\/shop\.test\/restore-\d{14}(_\d+)?$/);
+    expect(files.files.replaced).toBe(false);
+    const tree = fact("files.tree").split("\n").map((l) => l.trimEnd());
+    for (const l of [".env f shop", "storage/app/a.txt f shop", "storage/app/key l shop /etc/v-shop/files/secret"]) expect(tree).toContain(l);
+    expect(tree.every((l) => l.split(" ")[2] === "shop")).toBe(true);
+    expect(tree.some((l) => l.includes("uploads"))).toBe(false);
+    expect(fact("files.leaked")).toBe("");
   });
 });

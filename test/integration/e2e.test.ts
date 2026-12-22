@@ -18,11 +18,12 @@ import { q } from "../../src/core/shell.ts";
 const ROOT = join(import.meta.dir, "..", "..");
 const DEV = join(ROOT, ".dev");
 const KEY = join(DEV, "id_ed25519");
-const PREFIX = `fornax-e2e-${Date.now().toString(36)}`;
 const fleet = mkdtempSync(join(tmpdir(), "fornax-e2e-fleet-"));
 // FORNAX_E2E_UBUNTU=26.04 runs the same flow on Ubuntu 26.04 (needs an `fornax-base-2604` machine).
 const UBUNTU = process.env.FORNAX_E2E_UBUNTU ?? "24.04";
 const PHP = UBUNTU === "24.04" ? "8.4" : "8.5";
+// with the version in it: both can run at the same time
+const PREFIX = `fornax-e2e-${UBUNTU.replace(".", "")}-${Date.now().toString(36)}`;
 const hcloud = fakeHetzner({ token: "fake-hcloud", baseMachine: UBUNTU === "24.04" ? "fornax-base" : `fornax-base-${UBUNTU.replace(".", "")}`, prefix: PREFIX });
 const cf = fakeCloudflare({ token: "fake-cf", zones: ["e2e.test"] });
 let ip = "";
@@ -184,7 +185,7 @@ describe("from nothing to a deployed app and back", () => {
     writeFileSync(y, readFileSync(y, "utf8").replace("  allowed_repo_owners: [never-matches]\n", ""));
     publish("demo-php", join(ROOT, "examples", "demo-php"), "v1");
     publish("demo-static", join(ROOT, "examples", "demo-static"), "v1");
-    expect((await fornax("site", "add", "e2e", "app.e2e.test", "--repo", "file:///srv/git/demo-php.git", "--preset", "php", "--www")).code).toBe(0);
+    expect((await fornax("site", "add", "e2e", "app.e2e.test", "--repo", "file:///srv/git/demo-php.git", "--preset", "php", "--www", "--redis", "own")).code).toBe(0);
     expect((await fornax("site", "add", "e2e", "static.e2e.test", "--repo", "file:///srv/git/demo-static.git", "--preset", "static")).code).toBe(0);
     const s = join(fleet, "servers", "e2e.yaml");
     writeFileSync(s, readFileSync(s, "utf8").replace("    preset: php\n", "    preset: php\n    health_check: /health\n"));
@@ -203,7 +204,7 @@ describe("from nothing to a deployed app and back", () => {
     expect(curl("www.app.e2e.test")).toContain("301 Moved Permanently");
   }, 900_000);
 
-  test("a PHP site has a Redis of its own that no other site reaches", async () => {
+  test("a site with redis own has a Redis that no other site reaches", async () => {
     expect(onServer("systemctl is-active fornax-redis@app").trim()).toBe("active");
     expect(onServer("systemctl is-active fornax-redis@static || true").trim()).toBe("inactive");
     // phpredis, as the app uses it: a socket path with port 0; FLUSHDB is the site's own
@@ -213,13 +214,11 @@ describe("from nothing to a deployed app and back", () => {
     // only the shared Redis listens on TCP
     expect(onServer("ss -ltnp | grep redis-server | grep -vc ':6379 ' || true").trim()).toBe("0");
     // switched to the shared one, the own instance stops; switched back, it runs again
-    const y = join(fleet, "servers", "e2e.yaml");
-    const own = readFileSync(y, "utf8");
-    writeFileSync(y, own.replace("    preset: php\n", "    preset: php\n    redis: { instance: shared }\n"));
+    expect((await fornax("site", "set", "app.e2e.test", "--redis", "shared")).code).toBe(0);
     expect((await fornax("apply", (await fornax("plan", "e2e")).json.plan)).code).toBe(0);
     expect(onServer("systemctl is-active fornax-redis@app || true").trim()).toBe("inactive");
     await expectInSync();
-    writeFileSync(y, own);
+    expect((await fornax("site", "set", "app.e2e.test", "--redis", "own")).code).toBe(0);
     expect((await fornax("apply", (await fornax("plan", "e2e")).json.plan)).code).toBe(0);
     expect(onServer("systemctl is-active fornax-redis@app").trim()).toBe("active");
     await expectInSync();
@@ -350,8 +349,9 @@ TS
     expect(e.live.fpm_socket).toBe(`/run/php/php${PHP}-fpm-app-e2e-test.sock`);
     const st = (await fornax("server", "status", "e2e")).json;
     // the deliberately broken deploy above is the only thing worth a warning
-    // (OrbStack's 26.04 image fails systemd-networkd-wait-online by itself — not fornax's doing)
-    const warnings = st.warnings.filter((w: string) => w !== "failed units: systemd-networkd-wait-online.service");
+    // (not fornax's doing: OrbStack's 26.04 image fails systemd-networkd-wait-online by itself, and the
+    // security updates bootstrap installs ask for a reboot when the base machine is old enough)
+    const warnings = st.warnings.filter((w: string) => w !== "failed units: systemd-networkd-wait-online.service" && w !== "reboot required");
     expect(warnings).toEqual(["last deploy of app.e2e.test failed — fornax logs app.e2e.test deploy (clears with the next successful deploy)"]);
     expect(st.public_ports).toEqual(expect.arrayContaining(["22", "80", "443"]));
     // databases, redis, php-fpm and the webhook are never on a public address
@@ -374,7 +374,7 @@ TS
     onServer(`printf '#!/bin/sh\\n[ "$1" = --version ] && { echo "{\\\\"version\\\\":\\\\"9.0.0\\\\",\\\\"build\\\\":\\\\"2999-01-01T00:00:00Z\\\\"}"; exit 0; }\\nexec /usr/local/bin/fornax.real "$@"\\n' > /usr/local/bin/fornax.fake && chmod 755 /usr/local/bin/fornax.fake && mv -f /usr/local/bin/fornax.fake /usr/local/bin/fornax`);
     const keep = await fornax("deploy", "static.e2e.test");
     expect(keep.json.status).toBe("success");
-    expect(keep.stderr).toContain("is newer (build 2999-01-01T00:00:00Z)");
+    expect(keep.stderr).toContain("is newer (9.0.0, build 2999-01-01T00:00:00Z)");
     expect(sha()).not.toBe(current);
     onServer("mv -f /usr/local/bin/fornax.real /usr/local/bin/fornax");
   }, 600_000);
@@ -390,7 +390,8 @@ TS
     onServer(`systemctl stop php${PHP}-fpm`);
     const bad = await fornax("health", "e2e");
     onServer(`systemctl start php${PHP}-fpm`);
-    expect(bad.code).toBe(2);
+    expect(bad.code).toBe(1);
+    expect(bad.json.status).toBe("crit");
     const badChecks = Object.fromEntries(bad.json.servers[0].checks.map((c: any) => [c.check, c]));
     expect(badChecks.services.detail).toContain(`php${PHP}-fpm`);
     expect(badChecks.sites.level).toBe("crit");
